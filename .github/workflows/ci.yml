@@ -78,6 +78,30 @@ jobs:
             grep -q 'checking avx512' "$b/checkasm.log"
             if grep -q FAIL "$b/checkasm.log"; then exit 1; fi
           done
+      # whole encodes: the AVX-512 build must write C's stream and recon
+      - name: identity under sde -spr
+        run: |
+          ninja -C build-sde y265
+          ninja -C build10-sde y265-10
+          python3 - id.y4m <<'EOF'
+          import sys
+          w, h = 352, 288
+          with open(sys.argv[1], "wb") as f:
+              f.write(b"YUV4MPEG2 W352 H288 F30:1 Ip A1:1 C420\n")
+              for n in range(12):
+                  f.write(b"FRAME\n")
+                  f.write(bytes((((x + 2 * n) ^ (y - n)) * 5 + x * y // 64) & 255
+                                for y in range(h) for x in range(w)))
+                  f.write(bytes((128 + ((x // 8 + y // 8 + n) & 15)) & 255
+                                for y in range(h // 2) for x in range(w // 2)) * 2)
+          EOF
+          for e in build-sde/y265 build10-sde/y265-10; do
+            b=$(dirname "$e")
+            ./sde/sde64 -spr -- "$e" id.y4m --threads 1 -o "$b/simd.hevc" --dump-recon "$b/simd.yuv"
+            N265_ASM_OFF=all ./sde/sde64 -spr -- "$e" id.y4m --threads 1 -o "$b/c.hevc" --dump-recon "$b/c.yuv"
+            cmp "$b/simd.hevc" "$b/c.hevc"
+            cmp "$b/simd.yuv" "$b/c.yuv"
+          done
 
   macos:
     runs-on: macos-latest
